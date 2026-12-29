@@ -37,8 +37,18 @@ mkdir "$new"
 tar -xzf "$scratch/release.tgz" -C "$new"
 cd "$new/server"
 echo "a07885cd606c0e76db200d0b93de032c2789e83f008dd5a222d6af36ccfcfbe2  database/migrations/$name.php" | sha256sum -c -
-cmp composer.lock "$old/server/composer.lock"
-cmp composer.json "$old/server/composer.json"
+# El paquete anterior salió de Windows (CRLF) y Git entrega LF en Ubuntu.
+# Comparar ambos archivos completos, normalizando únicamente esa secuencia.
+php8.3 -r '
+foreach (["composer.json", "composer.lock"] as $file) {
+    $old=file_get_contents($argv[1]."/".$file);
+    $new=file_get_contents($file);
+    if ($old===false || $new===false || str_replace("\r\n","\n",$old)!==str_replace("\r\n","\n",$new)) {
+        fwrite(STDERR,"Dependencias diferentes en ".$file."\n");
+        exit(1);
+    }
+}
+' "$old/server"
 mkdir -p bootstrap/cache resources/views
 chown -R getgenesys:getgenesys "$new"
 find "$new" -type d -exec chmod 750 {} +
