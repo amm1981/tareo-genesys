@@ -14,7 +14,7 @@ class SyncService
         if (DB::getDriverName() !== 'mysql') {
             return;
         }
-        $tables = ['sync_runs', 'sync_periods', 'sync_batches', 'staging_costos', 'costos_agricolas'];
+        $tables = ['sync_runs', 'sync_periods', 'sync_batches', 'staging_costos', 'costos_agricolas', 'sync_cost_catalogs'];
         $engines = DB::table('information_schema.TABLES')->where('TABLE_SCHEMA', DB::getDatabaseName())->whereIn('TABLE_NAME', $tables)->pluck('ENGINE');
         if ($engines->count() !== count($tables) || $engines->contains(fn ($engine) => $engine !== 'InnoDB')) {
             throw new SyncException('innodb_required', 'Todas las tablas de sincronización requieren InnoDB.', 503);
@@ -69,14 +69,18 @@ class SyncService
             $this->schema->approved($run->schema_json);
         }
 
-        return $this->summary($run) + ['checksum_total' => $run->checksum_total, 'schema_checksum' => $run->schema_checksum, 'filas_publicadas' => $rows, 'verificado' => $verified, 'source' => $identity];
+        return $this->summary($run) + ['homologacion_checksum' => CostCatalog::snapshot($run->id)?->checksum,
+            'checksum_total' => $run->checksum_total, 'schema_checksum' => $run->schema_checksum, 'filas_publicadas' => $rows, 'verificado' => $verified, 'source' => $identity];
     }
 
     public function publication(int $year, int $month, int $user): array
     {
+        $this->transactionalStorage();
+
         return DB::transaction(function () use ($year, $month, $user) {
             $period = DB::table('sync_periods')->where('anio', $year)->where('mes', $month)->first();
-            $result = ['anio' => $year, 'mes' => $month, 'active' => null, 'pending' => null];
+            $result = ['anio' => $year, 'mes' => $month, 'active' => null, 'pending' => null,
+                'homologacion_version' => 1];
             foreach (['active' => 'active_run_id', 'pending' => 'pending_run_id'] as $key => $column) {
                 if ($period && $period->$column !== null) {
                     $run = DB::table('sync_runs')->find($period->$column);
@@ -101,6 +105,9 @@ class SyncService
             throw new SyncException('schema_checksum', 'Checksum de esquema incorrecto.', 422);
         }
         $this->schema->approved($input['schema_json']);
+        if (isset($input['homologacion_json'])) {
+            CostCatalog::parse($input['homologacion_json'], $input['homologacion_checksum']);
+        }
         if (($input['total_esperado'] === 0) !== ($input['total_lotes'] === 0) || $input['total_lotes'] > $input['total_esperado'] || $input['total_esperado'] > $input['total_lotes'] * config('sync.max_batch_rows')) {
             throw new SyncException('invalid_totals', 'Totales incompatibles.', 422);
         }
@@ -122,7 +129,12 @@ class SyncService
                     throw new SyncException('run_not_found', 'Ejecución no encontrada.', 404);
                 }
 
-                return $this->summary($existing);
+                $checksum = CostCatalog::snapshot($existing->id)?->checksum;
+                if ($checksum !== ($input['homologacion_checksum'] ?? null)) {
+                    throw new SyncException('run_conflict', 'UUID utilizado con otra homologación.');
+                }
+
+                return $this->summary($existing) + ['homologacion_checksum' => $checksum];
             }
             foreach ($periods as $p) {
                 if ($p->pending_run_id !== null) {
@@ -131,9 +143,12 @@ class SyncService
             }
             $data = array_intersect_key($input, array_flip(['uuid', 'anio', 'mes', 'total_esperado', 'total_lotes', 'checksum_total', 'schema_checksum', 'schema_json']));
             $id = DB::table('sync_runs')->insertGetId($data + ['user_id' => $user, 'estado' => 'pendiente', 'fecha_inicio' => now(), 'created_at' => now(), 'updated_at' => now()]);
+            if (isset($input['homologacion_json'])) {
+                DB::table('sync_cost_catalogs')->insert(['sync_run_id' => $id, 'checksum' => $input['homologacion_checksum'], 'payload' => $input['homologacion_json']]);
+            }
             DB::table('sync_periods')->whereIn('id', $periods->pluck('id'))->update(['pending_run_id' => $id]);
 
-            return $this->summary($this->find($input['uuid'], $user));
+            return $this->summary($this->find($input['uuid'], $user)) + ['homologacion_checksum' => $input['homologacion_checksum'] ?? null];
         }, 3);
     }
 
@@ -203,6 +218,7 @@ class SyncService
                 throw new SyncException('incomplete', 'Transferencia incompleta.');
             }
             $schema = $this->schema->approved($run->schema_json);
+            CostCatalog::snapshot($run->id);
             $digest = hash_init('sha256');
             $batchNumber = 0;
             $rowNumber = 0;

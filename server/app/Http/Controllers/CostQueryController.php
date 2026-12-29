@@ -31,6 +31,7 @@ class CostQueryController extends Controller
             'limite' => ['sometimes', 'integer', 'between:1,500'],
             'cursor' => ['sometimes', 'string', 'min:1', 'max:2048'],
             'publicacion_uuid' => ['sometimes', 'uuid'],
+            'catalogo_uuid' => ['sometimes', 'uuid'],
         ])->validate();
         $period = sprintf('%04d-%02d', $input['anio'], $input['mes']);
         foreach (['fecha_desde', 'fecha_hasta'] as $key) {
@@ -49,6 +50,9 @@ class CostQueryController extends Controller
         ];
         if (isset($input['publicacion_uuid'])) {
             $filters['publicacion_uuid'] = $input['publicacion_uuid'];
+        }
+        if (isset($input['catalogo_uuid'])) {
+            $filters['catalogo_uuid'] = $input['catalogo_uuid'];
         }
 
         return response()->json($costs->page($filters, $input['cursor'] ?? null, $request->user()->id));

@@ -29,6 +29,7 @@ export function failureCode(error: unknown): string {
     'INSUFFICIENT_FREE_SPACE', 'SPOOL_LIMIT_REACHED', 'SPOOL_LINK_NOT_ALLOWED', 'SYNC_ALREADY_RUNNING_OR_LOCK_PORT_BUSY',
     'STATE_DESTINATION_OR_SCHEMA_MISMATCH', 'INVALID_STATE', 'INVALID_PENDING_STATE', 'INVALID_EMPTY_APPROVAL_FILE',
     'LOCAL_PLAN_INVALID', 'LOCAL_ROW_INVALID', 'LOCAL_LEDGER_INVALID', 'LOCAL_BATCH_INVALID',
+    'SOURCE_CATALOG_INVALID', 'LOCAL_CATALOG_INVALID', 'SERVER_CATALOG_UNSUPPORTED',
     'REMOTE_PLAN_MISMATCH', 'REMOTE_PROGRESS_INVALID', 'REMOTE_VERIFICATION_FAILED', 'REMOTE_PERIOD_MISMATCH',
     'UNTRACKED_REMOTE_PENDING_RUN', 'ACTIVE_PUBLICATION_NOT_VERIFIED', 'EMPTY_RESULT_REQUIRES_UUID_APPROVAL',
     'INVALID_RETENTION_DAYS', 'RETENTION_PATH_INVALID', 'RETENTION_RECEIPT_INVALID', 'RETENTION_UNKNOWN_FILES', 'RETENTION_REQUIRES_REMOTE_VERIFICATION', 'RETENTION_REMOTE_NOT_VERIFIED',
@@ -56,6 +57,8 @@ export async function runAutomatic(options: AutoOptions) {
   async function finish(record: RunRecord) {
     const folder = join(root, '.runs', CURRENT_SOURCE_ID, record.uuid);
     const { plan, prefix } = await inspectLocal(folder, record.uuid, record, schemaHash);
+    if (record.homologacion_checksum && record.homologacion_checksum !== plan.homologacion_checksum) throw new Error('LOCAL_CATALOG_INVALID');
+    record.homologacion_checksum = plan.homologacion_checksum;
     record.total_esperado = plan.total_esperado; record.total_lotes = plan.total_lotes;
     record.checksum_total = plan.checksum_total; record.schema_checksum = plan.schema_checksum;
     if (plan.total_esperado === 0 && !await store.emptyApproved(record.uuid)) {
@@ -95,6 +98,7 @@ export async function runAutomatic(options: AutoOptions) {
       const remote = await api.call<Publication>(`/api/v1/sync/publication?anio=${period.anio}&mes=${period.mes}`);
       if (remote.anio !== period.anio || remote.mes !== period.mes) throw new Error('REMOTE_PERIOD_MISMATCH');
       if (remote.pending) throw new Error('UNTRACKED_REMOTE_PENDING_RUN');
+      if (remote.homologacion_version !== 1) throw new Error('SERVER_CATALOG_UNSUPPORTED');
       const legacy = remote.active?.source?.classification === 'legacy';
       if (remote.active && remote.active.verificado !== true) throw new Error('ACTIVE_PUBLICATION_NOT_VERIFIED');
       if (legacy && !options.rebuildPeriods?.includes(key(period))) { await event({ event: 'legacy_period_preserved', uuid: remote.active!.uuid, ...period }); continue; }
@@ -108,7 +112,8 @@ export async function runAutomatic(options: AutoOptions) {
       const source = options.source();
       try {
         await source.connect();
-        await extract(source, period, env, false, join(root, '.runs', CURRENT_SOURCE_ID), { uuid: record.uuid, beforeWrite: space });
+        const { plan } = await extract(source, period, env, false, join(root, '.runs', CURRENT_SOURCE_ID), { uuid: record.uuid, beforeWrite: space });
+        record.homologacion_checksum = plan.homologacion_checksum;
       } finally { await source.close(); }
       record.status = 'prepared'; await persist(record);
       await finish(record);

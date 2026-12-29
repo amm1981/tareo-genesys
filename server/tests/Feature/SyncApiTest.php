@@ -82,7 +82,8 @@ class SyncApiTest extends TestCase
     public function test_automation_inspection_verifies_publication_counts_and_keeps_pending_separate(): void
     {
         $url = '/api/v1/sync/publication?anio=2026&mes=9';
-        $this->getJson($url)->assertOk()->assertJsonPath('data.active', null)->assertJsonPath('data.pending', null);
+        $this->getJson($url)->assertOk()->assertJsonPath('data.active', null)->assertJsonPath('data.pending', null)
+            ->assertJsonPath('data.homologacion_version', 1);
         [$plan, $batches] = $this->plan([$this->row(), $this->row()]);
         $this->send($plan, $batches);
         $this->getJson($url)->assertOk()->assertJsonPath('data.active', null)->assertJsonPath('data.pending.uuid', $plan['uuid'])->assertJsonPath('data.pending.verificado', false);

@@ -17,6 +17,7 @@ import type { RunPlan } from '../src/services/sync.js';
 import { extract } from '../src/services/sync.js';
 import { transition } from '../src/automation/transition.js';
 import { LEGACY_BLOCKED_UUID } from '../src/config/source.js';
+import { catalog } from './fixtures.js';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -33,6 +34,7 @@ class Backend implements SyncApi {
   loseBatch = false;
   loseComplete = false;
   invalidActive = false;
+  catalogVersion: number | undefined = 1;
   untracked = false;
   receipt(uuid: string): Verification {
     const run = this.runs.get(uuid);
@@ -47,7 +49,7 @@ class Backend implements SyncApi {
     if (url.pathname.endsWith('/publication')) {
       const anio = Number(url.searchParams.get('anio')), mes = Number(url.searchParams.get('mes'));
       const id = this.active.get(`${anio}-${mes}`);
-      result = { anio, mes, active: id ? { ...this.receipt(id), verificado: !this.invalidActive } : null,
+      result = { anio, mes, homologacion_version: this.catalogVersion, active: id ? { ...this.receipt(id), verificado: !this.invalidActive } : null,
         pending: this.untracked ? { uuid: randomUUID() } : null };
     } else if (path === '/api/v1/sync/runs') {
       const plan = body as RunPlan;
@@ -86,6 +88,7 @@ async function harness() {
   const source = vi.fn(() => ({
     connect: async () => { connections(); if (failConnect) throw new Error('SENSITIVE_FIXTURE_PASSWORD_TOKEN'); },
     close: vi.fn(async () => {}),
+    costCatalog: async () => catalog,
     extract: async (period: { anio: number; mes?: number }, onSchema: (m: typeof schema) => void, onRow: (r: unknown[], m: typeof schema) => Promise<void>) => {
       onSchema(schema);
       if (empty) return schema;
@@ -126,6 +129,13 @@ describe('calendario America/Lima', () => {
   });
 });
 describe('automatizacion con spool y checkpoints reales', () => {
+  it('no inicia extracciones ni reserva un UUID en un VPS sin homologaciones', async () => {
+    const h = await harness();
+    h.backend.catalogVersion = undefined;
+    await expect(runAutomatic(h.base)).rejects.toThrow('SERVER_CATALOG_UNSUPPORTED');
+    expect(h.connections).not.toHaveBeenCalled();
+    expect(h.backend.runs.size).toBe(0);
+  });
   it('filtra años posteriores, conserva precision y omite backfill ya verificado', async () => {
     const h = await harness();
     const state = await runAutomatic(h.base);
@@ -142,9 +152,25 @@ describe('automatizacion con spool y checkpoints reales', () => {
     await expect(runAutomatic(h.base)).rejects.toThrow('503');
     const interrupted = await h.state(); const uuid = interrupted.pending!;
     expect(h.backend.receipt(uuid).lotes_recibidos).toBe(1);
+    expect(h.backend.receipt(uuid).homologacion_checksum).toBe(sha256(catalog));
+    expect(interrupted.records[uuid]!.homologacion_checksum).toBe(sha256(catalog));
+    expect(JSON.stringify(h.events)).not.toContain('Ejemplo SAP');
     await runAutomatic(h.base);
     expect(h.backend.sent).toEqual([1, 2]); expect(h.connections).toHaveBeenCalledTimes(1);
     expect((await h.state()).records[uuid]!.status).toBe('verified');
+  });
+  it('detiene la reanudación si cambia el catálogo local o el del servidor', async () => {
+    const h = await harness(); h.backend.loseBatch = true;
+    await expect(runAutomatic(h.base)).rejects.toThrow('503');
+    const uuid = (await h.state()).pending!;
+    const plan = h.backend.runs.get(uuid)!.plan;
+    const path = join(h.root, '.runs', 'spwconsumomes-v1', uuid, 'plan.json');
+    await writeFile(path, JSON.stringify({ ...plan, homologacion_json: '{}' }));
+    await expect(runAutomatic(h.base)).rejects.toThrow('LOCAL_CATALOG_INVALID');
+    await writeFile(path, JSON.stringify(plan));
+    plan.homologacion_checksum = '0'.repeat(64);
+    await expect(runAutomatic(h.base)).rejects.toThrow('REMOTE_PLAN_MISMATCH');
+    expect(h.backend.sent).toEqual([1]);
   });
   it('reconoce una finalizacion remota antes del checkpoint sin duplicar publicacion', async () => {
     const h = await harness(); h.backend.loseComplete = true;

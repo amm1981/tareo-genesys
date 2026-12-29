@@ -14,6 +14,26 @@ export class Source {
     if (result.recordset[0]?.database_name !== 'CASABLANCA') { await this.close(); throw new Error('Base de origen no permitida.'); }
   }
   async close() { await this.pool.close(); }
+  async costCatalog() {
+    // Consultas independientes de los movimientos. Conservar todos los candidatos,
+    // incluso si una clave tiene dos destinos distintos.
+    const result = await this.pool.request().query(`
+      SELECT h.ID_UG AS ug, h.ID_CCto AS cc, h.ID_CCtoH AS codigo,
+             d.Nombre AS nombre, g.Nombre AS grupo, s.Nombre AS subgrupo
+      FROM dbo.SPWHomologacionOverheadGeneral h
+      LEFT JOIN dbo.CCostos d ON d.ID_CCosto = h.ID_CCtoH
+      LEFT JOIN dbo.CCostos g ON g.ID_CCosto = LEFT(h.ID_CCtoH, 2)
+      LEFT JOIN dbo.CCostos s ON s.ID_CCosto = LEFT(h.ID_CCtoH, 4)
+      ORDER BY ug, cc, codigo, d.Nombre, g.Nombre, s.Nombre;
+      SELECT ID_UGestion AS ug, ID_CCosto AS cc, CECOS AS codigo, No_CECOS AS nombre
+      FROM dbo.SAPHCECOS
+      ORDER BY ug, cc, codigo, nombre;`);
+    const sets = result.recordsets;
+    if (!Array.isArray(sets) || sets.length !== 2 || !sets[0]?.length || !sets[1]?.length) {
+      throw new Error('SOURCE_CATALOG_INVALID');
+    }
+    return JSON.stringify({ version: 1, interna: sets[0], sap: sets[1] });
+  }
   async extract(period: Period, schema: (manifest: Manifest) => void, consume: (row: unknown[], manifest: Manifest) => Promise<void>) {
     const request = this.pool.request();
     request.stream = true;

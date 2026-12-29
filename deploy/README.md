@@ -85,6 +85,14 @@ php8.3 artisan route:cache
 
 El comando `composer` debe ejecutar PHP 8.3. Verificarlo o invocar `php8.3 /ruta/verificada/composer.phar`. No usar `composer update`, `--ignore-platform-reqs`, `migrate:fresh`, `db:wipe` ni rollback de migraciones que eliminen datos de origen. Las migraciones de las 38 columnas ya vienen incluidas; no ejecutar `sync:schema:prepare` de nuevo sobre ellas.
 
+**Actualización de homologaciones**. Conservar el esquema de 38 columnas y respaldar la base. Aplicar la migración `2026_12_23_000001_create_sync_cost_catalogs` antes de activar el servidor actualizado. Revisar en la simulación la creación de la tabla InnoDB y su clave foránea a `sync_runs`. La aplicación necesita SELECT e INSERT en la tabla nueva. No eliminar esta tabla si se revierte el código.
+
+Para la actualización específica desde `cb57873`, ejecutar `bash deploy/upgrade-catalog.sh COMMIT_COMPLETO` como administrador en una copia limpia de Git verificada. El script comprueba la versión activa y las dependencias, reutiliza el entorno y almacenamiento compartidos, prepara el código nuevo y simula la migración con Laravel. Genera un respaldo privado con mysqldump, comprueba la compresión y aplica el DDL equivalente por socket administrativo con la clave foránea dentro del CREATE. Registra esa única migración sin ampliar privilegios. El cambio de enlace se revierte si falla la prueba HTTP. Si el proceso se interrumpe, revisar el directorio, la tabla y el registro de migraciones antes de continuar. Conservar el respaldo y la versión previa.
+
+Tras `VPS_OK`, actualizar por Git en la PC de TI y ejecutar `scripts/windows/Update-CatalogClient.ps1 -ComputerName NOMBRE_DEL_EQUIPO` entre ejecuciones. El script reutiliza las dependencias instaladas con el mismo lockfile y compila aparte. Valida el estado, el token técnico, el soporte de la API y la lectura de `dbo.SPWHomologacionOverheadGeneral`, `dbo.CCostos` y `dbo.SAPHCECOS` en CASABLANCA. Conserva el dist anterior. No instala tareas ni inicia envíos. Desde `client`, usar `node dist/check-deployment.js` para volver a comprobar los períodos después del siguiente ciclo.
+
+Tras el siguiente ciclo autorizado, comparar `homologacion_checksum` del evento `run_verified` con `meta.homologacion_checksum` de la misma publicación en `GET /api/v1/costos`. Conciliar ordinales e importes en esa versión. Los planes previos se reanudan sin incorporar un catálogo nuevo. Para históricos sin catálogo se admite `catalogo_uuid` en la consulta.
+
 Desde la raíz del release:
 
 ```bash

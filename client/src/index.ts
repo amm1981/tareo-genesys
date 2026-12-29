@@ -40,7 +40,12 @@ async function main() {
   const source = new Source(env);
   try {
     await source.connect();
-    if (args['check-connection']) { console.log('Conexión verificada exclusivamente con CASABLANCA.'); return; }
+    if (args['check-connection']) {
+      const catalog = JSON.parse(await source.costCatalog());
+      console.log('Conexión verificada exclusivamente con CASABLANCA.');
+      console.log(JSON.stringify({ filas_catalogo_interno: catalog.interna.length, filas_catalogo_sap: catalog.sap.length }));
+      return;
+    }
     const dry = args['dry-run'] || args['inspect-schema'];
     const result = await extract(source, args.period!, env, dry);
     if (args['dry-run'] && !args['inspect-schema']) {

@@ -15,6 +15,8 @@ class SyncController extends Controller
             'uuid' => 'required|uuid', 'anio' => 'required|integer|min:1900|max:9999', 'mes' => 'present|nullable|integer|min:1|max:12',
             'total_esperado' => 'required|integer|min:0|max:'.config('sync.max_rows'), 'total_lotes' => 'required|integer|min:0|max:'.config('sync.max_rows'),
             'checksum_total' => 'required|regex:/^[a-f0-9]{64}$/D', 'schema_checksum' => 'required|regex:/^[a-f0-9]{64}$/D', 'schema_json' => 'required|string|max:131072',
+            'homologacion_json' => 'required_with:homologacion_checksum|string|max:1048576',
+            'homologacion_checksum' => 'required_with:homologacion_json|regex:/^[a-f0-9]{64}$/D',
         ]);
         foreach (['anio', 'mes', 'total_esperado', 'total_lotes'] as $key) {
             if ($data[$key] !== null) {

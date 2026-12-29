@@ -4,10 +4,11 @@ import { afterEach,describe,it,expect,vi } from 'vitest';
 import { extract, upload } from '../src/services/sync.js';
 import { Api } from '../src/services/api.js';
 import { environmentSchema } from '../src/config/env.js';
-import { manifest,row } from './fixtures.js';
+import { catalog,manifest,row } from './fixtures.js';
+import { sha256 } from '../src/utils/protocol.js';
 const dirs:string[]=[];
 afterEach(async()=>{for(const d of dirs.splice(0)) await rm(d,{recursive:true,force:true});});
-const source = { extract: async (_period: unknown, onSchema: (m:typeof manifest)=>void,onRow:(r:unknown[],m:typeof manifest)=>Promise<void>)=>{
+const source = { costCatalog: async () => catalog, extract: async (_period: unknown, onSchema: (m:typeof manifest)=>void,onRow:(r:unknown[],m:typeof manifest)=>Promise<void>)=>{
   onSchema(manifest); for (const r of [row,row,['2027-09-01T00:00:00',row[1],row[2]]]) await onRow(r,manifest); return manifest;
 }};
 describe('extracción y transporte',()=>{
@@ -25,7 +26,14 @@ describe('extracción y transporte',()=>{
     const one=JSON.parse(await readFile(join(result.folder,'1.json'),'utf8'));
     const two=JSON.parse(await readFile(join(result.folder,'2.json'),'utf8'));
     expect(JSON.parse(one.payload)[0].numero_fila).toBe(1); expect(JSON.parse(two.payload)[0].numero_fila).toBe(2);
-    const transport=vi.fn(async()=>Response.json({data:{estado:'completada',total_recibido:2}}));
+    expect(result.plan.homologacion_checksum).toBe(sha256(catalog));
+    expect(one.payload).not.toContain('Ejemplo SAP');
+    const old=vi.fn(async()=>Response.json({data:{estado:'completada',total_recibido:2}}));
+    await expect(upload(new Api(env,old),result.plan,result.folder)).rejects.toThrow('REMOTE_PLAN_MISMATCH');
+    expect(old).toHaveBeenCalledTimes(1);
+    const {homologacion_json,homologacion_checksum,...previous}=result.plan;
+    await upload(new Api(env,old),previous,result.folder);
+    const transport=vi.fn(async()=>Response.json({data:{estado:'completada',total_recibido:2,homologacion_checksum:sha256(catalog)}}));
     await upload(new Api(env,transport),result.plan,result.folder);
     expect(transport).toHaveBeenCalledTimes(4);
     expect(transport.mock.calls[0]?.[0]).toBeDefined();

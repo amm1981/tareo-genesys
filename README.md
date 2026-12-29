@@ -32,7 +32,7 @@ El desarrollo está implementado y la primera transferencia real ya está public
 - Windows con PowerShell; Node.js 22.12+ o 24 LTS compatible con las dependencias fijadas.
 - PHP de producción: **8.3.6, paquete Ubuntu `8.3.6-0ubuntu0.24.04.13`**, en Ubuntu 24.04 LTS. Composer 2 y extensiones PDO MySQL, mbstring, openssl, bcmath, curl, DOM, XML y fileinfo. SQLite/PDO SQLite para pruebas. El lock está resuelto para PHP 8.3.6; no exige PHP 8.4. La revisión `.13` es de Ubuntu y se verifica con `dpkg-query`, no con la versión upstream que muestra `php -v`.
 - WampServer con MySQL 8 en desarrollo. No cambiar globalmente el PHP de otros proyectos. Para servir peticiones en Windows usar una compilación con parches vigentes, por ejemplo PHP 8.3.36 o una actualización posterior de esa rama; el paquete `.13` de Ubuntu no es un binario para Windows. Las versiones locales detectadas al inicio figuran en la tabla como inventario, no como recomendación de seguridad.
-- Acceso LAN/VPN al SQL Server, usuario de lectura y ejecución de `dbo.SPWConsumoMes`, y CA/nombre TLS válidos. El SP debe ser validado por el DBA como de solo lectura; el cliente no cambia su definición ni crea objetos en SQL Server.
+- Acceso LAN/VPN al SQL Server, ejecución de `dbo.SPWConsumoMes` y lectura de `dbo.SPWHomologacionOverheadGeneral`, `dbo.CCostos` y `dbo.SAPHCECOS` en CASABLANCA, con CA y nombre TLS válidos. El cliente conserva las 38 columnas y agrega la [homologación interna y SAP en la API](docs/API_CONSULTA.md#41-homologación-interna-y-de-centros-sap). Actualizar primero el servidor y su migración, después recompilar el cliente.
 
 ## 2. Dependencias y configuración
 

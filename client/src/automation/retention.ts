@@ -16,6 +16,7 @@ export async function retainLocal(root: string, state: State, store: Store, now:
     try { stat = await lstat(folder); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; throw e; }
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('RETENTION_PATH_INVALID');
     const { plan } = await inspectLocal(folder, record.uuid, record, record.schema_checksum ?? '');
+    if (plan.homologacion_checksum !== record.homologacion_checksum) throw new Error('RETENTION_RECEIPT_INVALID');
     if (plan.checksum_total !== record.checksum_total || plan.total_esperado !== record.total_esperado || plan.total_lotes !== record.total_lotes) throw new Error('RETENTION_RECEIPT_INVALID');
     const names = ['plan.json', ...Array.from({ length: plan.total_lotes }, (_, i) => `${i + 1}.json`)];
     const actual = await readdir(folder);

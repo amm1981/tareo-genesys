@@ -70,9 +70,13 @@ if ($dbSafe && app()->environment('production')) {
         $engine = $db->selectOne('SELECT VERSION() AS version, @@max_allowed_packet AS packet');
         $check('MySQL 8 (sin sustituirlo por MariaDB)', str_starts_with($engine->version, '8.') && ! str_contains(strtolower($engine->version), 'mariadb'));
         $check('max_allowed_packet suficiente para lotes', (int) $engine->packet >= 16777216);
-        $tables = ['sync_runs', 'sync_periods', 'sync_batches', 'staging_costos', 'costos_agricolas'];
+        $tables = ['sync_runs', 'sync_periods', 'sync_batches', 'staging_costos', 'costos_agricolas', 'sync_cost_catalogs'];
+        if (in_array('--before-catalog', $argv, true)) {
+            echo "Validacion previa. Aun falta instalar y verificar sync_cost_catalogs.\n";
+            $tables = array_diff($tables, ['sync_cost_catalogs']);
+        }
         $engines = $db->table('information_schema.TABLES')->where('TABLE_SCHEMA', $db->getDatabaseName())->whereIn('TABLE_NAME', $tables)->pluck('ENGINE');
-        $check('Cinco tablas de sincronizacion InnoDB', $engines->count() === 5 && ! $engines->contains(fn ($v) => $v !== 'InnoDB'));
+        $check('Tablas de sincronizacion InnoDB', $engines->count() === count($tables) && ! $engines->contains(fn ($v) => $v !== 'InnoDB'));
         $check('Migracion de cuentas de consulta disponible', Schema::hasColumns('users', ['api_username', 'api_enabled']));
         $schemaFile = (string) config('sync.schema_file');
         if (is_file($schemaFile)) {

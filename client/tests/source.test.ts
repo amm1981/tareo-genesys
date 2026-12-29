@@ -29,8 +29,23 @@ vi.mock('mssql',async()=>{
 });
 import {Source} from '../src/database/source.js';
 import {environmentSchema} from '../src/config/env.js';
+import {catalog} from './fixtures.js';
 beforeEach(()=>{state.database='CASABLANCA';state.credentials.length=0;});
 describe('conexión y ejecución de origen con mssql simulado',()=>{
+  it('lee ambas homologaciones por separado del SP y rechaza catálogos vacíos', async()=>{
+    const source=new Source(environmentSchema.parse({SQL_USERNAME:'fixture',SQL_PASSWORD:'fixture'}));
+    await source.connect();
+    const {interna,sap}=JSON.parse(catalog);
+    const query=vi.fn().mockResolvedValueOnce({recordsets:[interna,sap]}).mockResolvedValueOnce({recordsets:[interna,[]]});
+    state.pool.request=()=>({query});
+    expect(await source.costCatalog()).toBe(catalog);
+    const sql=query.mock.calls[0]![0];
+    expect(sql).toContain('dbo.SPWHomologacionOverheadGeneral');
+    expect(sql).toContain('dbo.SAPHCECOS');
+    expect(sql).not.toMatch(/INSERT|UPDATE|DELETE|TOP 1|CostoCampaña/i);
+    await expect(source.costCatalog()).rejects.toThrow('SOURCE_CATALOG_INVALID');
+    await source.close();
+  });
   it('fija CASABLANCA, verifica DB_NAME y parametriza Año/Mes',async()=>{
     const source=new Source(environmentSchema.parse({SQL_USERNAME:'fixture',SQL_PASSWORD:'fixture'}));
     await source.connect(); const schemas:unknown[]=[]; const rows:unknown[]=[];

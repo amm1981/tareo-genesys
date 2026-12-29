@@ -11,6 +11,7 @@ const recordSchema = z.object({
   updated_at: z.iso.datetime(), total_esperado: z.number().int().nonnegative().optional(), total_lotes: z.number().int().nonnegative().optional(),
   checksum_total: z.string().regex(/^[a-f0-9]{64}$/).optional(), schema_checksum: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   spool_removed_at: z.iso.datetime().optional(),
+  homologacion_checksum: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export const stateSchema = z.object({ version: z.literal(1), binding: z.string().regex(/^[a-f0-9]{64}$/), pending: z.uuid().nullable(),
   records: z.record(z.uuid(), recordSchema), daily: z.record(z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), uuid: z.uuid() })) });

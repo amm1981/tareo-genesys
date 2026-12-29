@@ -75,6 +75,94 @@ class SourceEvolutionTest extends TestCase
         return $plan;
     }
 
+    private function catalog(string $sapCode = '99Ñ0000001'): array
+    {
+        $internal = ['ug' => '30601', 'cc' => '020401', 'codigo' => '990001', 'grupo' => 'G', 'subgrupo' => 'S', 'nombre' => 'Detalle'];
+        $sap = ['ug' => '30601999', 'cc' => '020401', 'codigo' => $sapCode, 'nombre' => 'Centro'];
+        $other = ['ug' => '30601998'] + $sap;
+        $json = json_encode(['version' => 1, 'interna' => [$internal, $internal],
+            'sap' => [$sap, $sap, $other, ['codigo' => 'OTRO'] + $other, $other]], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+
+        return ['homologacion_json' => $json, 'homologacion_checksum' => hash('sha256', $json)];
+    }
+
+    public function test_catalog_is_bound_to_the_uuid_and_checked_before_publication(): void
+    {
+        [$plan, $batch] = $this->plan();
+        $catalog = $this->catalog();
+        $this->postJson('/api/v1/sync/runs', $plan + ['homologacion_json' => '{}'])->assertUnprocessable();
+        $this->postJson('/api/v1/sync/runs', $plan + ['homologacion_checksum' => str_repeat('a', 64)] + $catalog)->assertUnprocessable();
+        $this->postJson('/api/v1/sync/runs', $plan + ['homologacion_json' => '{}', 'homologacion_checksum' => hash('sha256', '{}')])->assertUnprocessable();
+        $this->assertDatabaseCount('sync_runs', 0);
+        foreach ([1, 2] as $attempt) {
+            $this->postJson('/api/v1/sync/runs', $plan + $catalog)->assertOk()->assertJsonPath('data.homologacion_checksum', $catalog['homologacion_checksum']);
+        }
+        $this->assertDatabaseCount('sync_cost_catalogs', 1);
+        $this->postJson('/api/v1/sync/runs', $plan)->assertConflict();
+        $this->postJson('/api/v1/sync/runs', $plan + $this->catalog('OTRO'))->assertConflict();
+        $path = '/api/v1/sync/runs/'.$plan['uuid'];
+        $this->postJson($path.'/batches', $batch)->assertOk();
+        DB::table('sync_cost_catalogs')->update(['payload' => '{}']);
+        $this->postJson($path.'/complete', ['checksum_total' => $plan['checksum_total']])->assertConflict()->assertJsonPath('error.code', 'corrupt_catalog');
+        $this->assertDatabaseCount('costos_agricolas', 0);
+    }
+
+    public function test_catalog_preserves_ordinals_and_amounts_across_pages_and_publications(): void
+    {
+        [$plan, $batch, $wire] = $this->plan();
+        $rows = [];
+        foreach (['30601999', '30601999', '30601998', '30601997'] as $i => $ug) {
+            $values = array_replace(json_decode($wire, true), ['TablaOrigen' => 'RRHH', 'UGDet' => $ug.'-Demo',
+                'CCDet' => '020401-Original - detalle', 'UPDet' => '19901001-Proyecto']);
+            $rows[] = ['numero_fila' => $i + 1, 'datos_json' => json_encode($values, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)];
+        }
+        $batch['payload'] = json_encode($rows, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        $batch['checksum'] = hash('sha256', $batch['payload']);
+        $plan['total_esperado'] = count($rows);
+        $plan['checksum_total'] = hash('sha256', '1:'.$batch['checksum']."\n");
+        $sync = $this->user->createToken('write', ['sync:write'])->plainTextToken;
+        $read = $this->user->createToken('read', ['costs:read'])->plainTextToken;
+        $publish = function ($plan, $catalog) use ($sync, $read, $batch) {
+            $this->app['auth']->forgetGuards();
+            $this->withHeader('Authorization', 'Bearer '.$sync)->postJson('/api/v1/sync/runs', $plan + $catalog)->assertOk();
+            $path = '/api/v1/sync/runs/'.$plan['uuid'];
+            $this->postJson($path.'/batches', $batch)->assertOk();
+            $this->postJson($path.'/complete', ['checksum_total' => $plan['checksum_total']])->assertOk();
+            $this->getJson($path.'/verification')->assertOk()->assertJsonPath('data.verificado', true)
+                ->assertJsonPath('data.filas_publicadas', 4)->assertJsonPath('data.homologacion_checksum', $catalog['homologacion_checksum']);
+            $this->app['auth']->forgetGuards();
+            $this->withHeader('Authorization', 'Bearer '.$read);
+        };
+        $publish($plan, $this->catalog());
+        $url = '/api/v1/costos?anio=2026&mes=10&limite=2';
+        $first = $this->getJson($url)->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.homologacion.CCDetHomologado', '990001-Detalle')
+            ->assertJsonPath('data.0.homologacion.CCostoHomologado', '99-G')
+            ->assertJsonPath('data.0.homologacion.CCosto1Homologado', '9900-S')
+            ->assertJsonPath('data.0.homologacion.CECOSAP', '99Ñ0000001')
+            ->assertJsonPath('data.1.homologacion.CECOSAP', '99Ñ0000001');
+        $publish(['uuid' => (string) Str::uuid()] + $plan, $this->catalog('NUEVO'));
+        $this->getJson($url)->assertOk()->assertJsonPath('data.0.homologacion.CECOSAP', 'NUEVO');
+        $next = $this->getJson($url.'&cursor='.urlencode($first->json('meta.paginacion.siguiente_cursor')))->assertOk()
+            ->assertJsonPath('meta.publicacion_uuid', $plan['uuid'])
+            ->assertJsonPath('meta.homologacion_checksum', $this->catalog()['homologacion_checksum'])
+            ->assertJsonPath('meta.paginacion.hay_mas', false)
+            ->assertJsonPath('data.0.homologacion.EstadoHomologacionSAP', 'AMBIGUO')
+            ->assertJsonPath('data.0.homologacion.CECOSAP', null)
+            ->assertJsonPath('data.1.homologacion.EstadoHomologacionSAP', 'SIN_HOMOLOGACION');
+        $data = array_merge($first->json('data'), $next->json('data'));
+        $this->assertSame([1, 2, 3, 4], array_column($data, 'numero_fila'));
+        foreach ($data as $item) {
+            $this->assertCount(38, $item['datos']);
+            $this->assertSame('020401-Original - detalle', $item['datos']['CCDet']);
+            $this->assertSame('-123456789012345.6789', $item['datos']['Cantidad']);
+            $this->assertSame('-0.30000000000000004', $item['datos']['CostoMPSoles']);
+            $this->assertSame('0.0000000000000000000000001', $item['datos']['CostoHASUS$']);
+            $this->assertSame('990001', $item['homologacion']['CCIndirectoCodigo']);
+        }
+        $this->getJson('/api/v1/costos/periodos?anio=2026')->assertOk()->assertJsonPath('data.0.filas', 4);
+    }
+
     public function test_legacy_cursor_can_finish_after_the_new_source_becomes_active(): void
     {
         $old = $this->legacy(2);
@@ -116,6 +204,7 @@ class SourceEvolutionTest extends TestCase
         $this->assertCount(38, $result->json('data.0.datos'));
         $history = $this->getJson('/api/v1/costos?anio=2026&mes=10&publicacion_uuid='.$old['uuid'])->assertOk()->assertJsonPath('meta.source.classification', 'legacy');
         $this->assertCount(34, $history->json('data.0.datos'));
+        $history->assertJsonPath('data.0.homologacion.EstadoHomologacionSAP', 'SIN_CATALOGO');
         $this->getJson('/api/v1/costos/publicaciones?anio=2026&mes=10')->assertOk()->assertJsonCount(2, 'data');
         $report = app(SourceComparison::class)->report($old['uuid'], $plan['uuid'], 2026, 10);
         $this->assertCount(4, $report['before']['available_cost_columns']);

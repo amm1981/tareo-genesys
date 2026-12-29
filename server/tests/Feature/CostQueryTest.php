@@ -69,6 +69,37 @@ class CostQueryTest extends TestCase
         return $this->getJson('/api/v1/costos?'.http_build_query(array_replace(['anio' => 2026, 'mes' => 9], $query)));
     }
 
+    public function test_old_rows_can_use_an_explicit_published_catalog_without_changing_the_original(): void
+    {
+        $row = ['UGDet' => '30700999-Unidad', 'CCDet' => '020401-Centro'];
+        $original = $this->createRun([$row, $row]);
+        $this->publish($original);
+        $before = $this->page()->assertOk()->json('data');
+        $new = $this->createRun([$row]);
+        $pending = $this->createRun([], 10, 'pendiente');
+        $json = json_encode(['version' => 1, 'interna' => [
+            ['ug' => '307', 'cc' => '020401', 'codigo' => '990001', 'grupo' => null, 'subgrupo' => null, 'nombre' => 'I'],
+        ], 'sap' => [['ug' => '30700999', 'cc' => '020401', 'codigo' => 'SAP1', 'nombre' => 'S']]], JSON_THROW_ON_ERROR);
+        foreach ([$new, $pending] as $run) {
+            DB::table('sync_cost_catalogs')->insert(['sync_run_id' => $run->id, 'checksum' => hash('sha256', $json), 'payload' => $json]);
+        }
+        $this->page(['catalogo_uuid' => $pending->uuid])->assertNotFound();
+        $this->page(['catalogo_uuid' => $original->uuid])->assertNotFound();
+        $this->page(['publicacion_uuid' => $new->uuid, 'catalogo_uuid' => $original->uuid])->assertUnprocessable();
+        $filters = ['catalogo_uuid' => $new->uuid, 'limite' => 1];
+        $after = $this->page(['catalogo_uuid' => $new->uuid])->assertOk()->json('data');
+        $this->assertSame(array_column($before, 'datos', 'numero_fila'), array_column($after, 'datos', 'numero_fila'));
+        $this->assertCount(count($before), $after);
+        $first = $this->page($filters)->assertOk()->assertJsonPath('meta.publicacion_uuid', $original->uuid)
+            ->assertJsonPath('meta.catalogo_uuid', $new->uuid)->assertJsonPath('data.0.homologacion.CECOSAP', 'SAP1');
+        $cursor = $first->json('meta.paginacion.siguiente_cursor');
+        $this->page(['limite' => 1, 'cursor' => $cursor])->assertUnprocessable();
+        $this->page($filters + ['cursor' => $cursor])->assertOk()->assertJsonPath('data.0.numero_fila', 2);
+        $this->page()->assertOk()->assertJsonPath('meta.catalogo_uuid', null)
+            ->assertJsonPath('data.0.homologacion.EstadoHomologacionSAP', 'SIN_CATALOGO');
+        $this->assertDatabaseCount('sync_cost_catalogs', 2);
+    }
+
     public function test_only_published_rows_are_exposed_with_original_fields_and_decimal_strings(): void
     {
         $this->createRun([['Concepto' => 'histórico']]);

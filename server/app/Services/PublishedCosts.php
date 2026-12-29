@@ -22,11 +22,14 @@ class PublishedCosts
             }
             $query->where('id', '<', $boundary);
         }
-        $runs = $query->orderByDesc('id')->limit($limit + 1)->get();
+        $runs = $query->select('sync_runs.*')
+            ->selectSub(DB::table('sync_cost_catalogs')->select('checksum')->whereColumn('sync_run_id', 'sync_runs.id'), 'homologacion_checksum')
+            ->orderByDesc('id')->limit($limit + 1)->get();
         $more = $runs->count() > $limit;
         $page = $runs->take($limit);
 
         return ['data' => $page->map(fn ($run) => ['publicacion_uuid' => $run->uuid, 'publicado_en' => $run->fecha_finalizacion,
+            'homologacion_checksum' => $run->homologacion_checksum,
             'source' => $this->schema->identity($run->schema_json)])->values()->all(),
             'meta' => ['next_before_uuid' => $more ? $page->last()->uuid : null]];
     }
@@ -84,6 +87,20 @@ class PublishedCosts
         if (! hash_equals($run->schema_checksum, hash('sha256', $run->schema_json)) || ! $this->schema->registered($run->schema_json)) {
             throw new SyncException('unrecognised_schema', 'La publicación requiere revisión de su esquema registrado.', 409);
         }
+        $snapshot = CostCatalog::snapshot($run->id);
+        $catalogUuid = $snapshot ? $run->uuid : null;
+        if (isset($filters['catalogo_uuid']) && $filters['catalogo_uuid'] !== $catalogUuid) {
+            if ($snapshot) {
+                throw new SyncException('catalog_bound', 'La publicación ya tiene su propio catálogo.', 422);
+            }
+            $reference = DB::table('sync_runs')->where('uuid', $filters['catalogo_uuid'])
+                ->where('estado', 'completada')->first(['id', 'uuid']);
+            $snapshot = $reference ? CostCatalog::snapshot($reference->id) : null;
+            if (! $snapshot) {
+                throw new SyncException('catalog_not_published', 'Catálogo publicado no disponible.', 404);
+            }
+            $catalogUuid = $reference->uuid;
+        }
         $query = DB::table('costos_agricolas')->where('sync_run_id', $run->id)
             ->where('anio', $filters['anio'])->where('mes', $filters['mes'])->where('numero_fila', '>', $after);
         foreach (['operacion' => 'Operacion', 'tabla_origen' => 'TablaOrigen'] as $filter => $column) {
@@ -101,7 +118,8 @@ class PublishedCosts
         $hasMore = $rows->count() > $filters['limite'];
         $rows = $rows->take($filters['limite']);
         $schema = $this->schema->parse($run->schema_json);
-        $data = $rows->map(function ($row) use ($schema) {
+        $catalog = $snapshot ? CostCatalog::parse($snapshot->payload, $snapshot->checksum) : new CostCatalog;
+        $data = $rows->map(function ($row) use ($schema, $catalog) {
             $values = json_decode($row->datos_json, true, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
             foreach ($schema['columns'] as $column) {
                 if (FloatCost::matches($column) && ($values[$column['name']] ?? null) !== null) {
@@ -110,7 +128,8 @@ class PublishedCosts
                 }
             }
 
-            return ['numero_fila' => (int) $row->numero_fila, 'fecha' => $row->fecha, 'datos' => $values];
+            return ['numero_fila' => (int) $row->numero_fila, 'fecha' => $row->fecha, 'datos' => $values,
+                'homologacion' => $catalog->resolve($values)];
         })->values()->all();
         $next = $hasMore ? Crypt::encryptString(json_encode([
             'v' => 1, 'user' => $user, 'uuid' => $run->uuid, 'after' => (int) $rows->last()->numero_fila,
@@ -120,6 +139,8 @@ class PublishedCosts
         return ['data' => $data, 'meta' => [
             'anio' => $filters['anio'], 'mes' => $filters['mes'],
             'publicacion_uuid' => $run->uuid, 'publicado_en' => $run->fecha_finalizacion,
+            'homologacion_checksum' => $snapshot?->checksum,
+            'catalogo_uuid' => $catalogUuid,
             'source' => $this->schema->identity($run->schema_json),
             'paginacion' => ['limite' => $filters['limite'], 'cantidad' => count($data), 'hay_mas' => $hasMore, 'siguiente_cursor' => $next],
         ]];

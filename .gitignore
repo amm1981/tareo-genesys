@@ -1,6 +1,9 @@
 **/node_modules/
 **/vendor/
 **/dist/
+client/dist-next-*/
+client/dist-prev-*/
+client/dist-failed-*/
 **/coverage/
 **/.env
 **/.env.*

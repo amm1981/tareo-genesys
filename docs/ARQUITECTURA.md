@@ -4,7 +4,15 @@
 
 ## Extracción
 
-`Source` se conecta con `mssql` a una base fija y comprueba `DB_NAME()`. La única operación de negocio es `execute('dbo.SPWConsumoMes')` con `Año` y `Mes` tipados como INT. No ejecuta DDL/DML de aplicación en SQL Server ni intenta acceder a otras bases. `readOnlyIntent` es una intención del controlador, no reemplaza los permisos mínimos del usuario ni la revisión de que el SP sea de solo lectura.
+`Source` se conecta con `mssql` a CASABLANCA y comprueba `DB_NAME()`. Los movimientos se extraen con `execute('dbo.SPWConsumoMes')` y parámetros `Año` y `Mes` de tipo INT. Antes de la extracción lee los catálogos con dos SELECT independientes en la misma base. No ejecuta DDL/DML de aplicación ni intenta acceder a otras bases. `readOnlyIntent` no reemplaza los permisos mínimos del usuario ni la revisión de que el SP sea de solo lectura.
+
+### Homologación por versión
+
+El cliente guarda en el plan privado `homologacion_json` (versión 1 con listas `interna` y `sap`) y `homologacion_checksum` (SHA-256 del texto UTF-8, máximo 1 MiB). En un reintento reutiliza esos bytes. El esquema, el contenido de los lotes y sus hashes siguen independientes. La solicitud de inicio con `sync:write` transmite ambos campos juntos. Los planes anteriores sin ambos campos siguen siendo válidos.
+
+El servidor valida campos, tamaños, códigos, checksum y listas no vacías. Guarda la copia en `sync_cost_catalogs` con clave primaria `sync_run_id` dentro de la transacción de inicio. Un UUID ya registrado rechaza un catálogo diferente. La publicación comprueba su integridad y solo se consultan versiones completadas. El cliente verifica el checksum de la respuesta antes de enviar lotes. Los logs de automatización registran la huella, sin nombres ni contenido del catálogo.
+
+La consulta con `costs:read` usa los registros ya paginados, construye dos índices en memoria una vez por página y resuelve un resultado por fila. No cruza movimientos con `CostoCampaña` ni prorratea importes. Consultar [reglas, estados y uso de históricos](API_CONSULTA.md#41-homologación-interna-y-de-centros-sap).
 
 Se usa arrayRowMode para detectar nombres duplicados antes de convertir filas a objetos. El esquema proviene de los metadatos reales de cada resultset. Un segundo resultset se rechaza: no se descarta sin revisión. El consumidor pausa el stream mientras serializa/escribe; conserva como máximo un lote y buffers del controlador en memoria. La extracción normal escribe lotes en disco para poder conocer los conteos definitivos, pedir confirmación y reanudar sin volver a ejecutar el SP. Dry-run solo conserva contadores/esquema.
 
